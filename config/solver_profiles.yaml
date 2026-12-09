@@ -1,0 +1,39 @@
+squad_constraints:
+  budget: 100.0
+  squad_size: 15
+  max_per_club: 3
+  positions:
+    GKP: 2
+    DEF: 5
+    MID: 5
+    FWD: 3
+  valid_formations:
+    - [1, 3, 4, 3]
+    - [1, 3, 5, 2]
+    - [1, 4, 3, 3]
+    - [1, 4, 4, 2]
+    - [1, 4, 5, 1]
+    - [1, 5, 3, 2]
+    - [1, 5, 4, 1]
+
+profiles:
+  shield_floor:
+    display_title: "Option A: The Shield (High-Floor Template)"
+    objective: "floor_eo_anchored"
+    bench_weight: 0.10             # Low bench weight; concentrates budget in Starting XI
+    eo_anchor_strength: 0.35       # Rewards high Top 10k Effective Ownership to protect rank
+    max_differential_slots: 2      # Max players with <10% Top 10k EO
+
+  spear_ceiling:
+    display_title: "Option B: The Spear (High-Ceiling Differential)"
+    objective: "ceiling_90th"
+    bench_weight: 0.12
+    eo_anchor_strength: -0.15      # Penalizes template congestion; rewards low-EO upside
+    min_differential_slots: 4      # Forces at least 4 high-upside differentials (<15% EO)
+
+  horizon_value:
+    display_title: "Option C: The Horizon (5-GW Fixture Swing)"
+    objective: "horizon_5gw"
+    bench_weight: 0.22             # Stronger bench for fixture rotation
+    eo_anchor_strength: 0.10
+    min_bank_reserve: 1.0          # Leaves £1.0m in the bank for flexible transfers

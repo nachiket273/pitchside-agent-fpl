@@ -1,0 +1,20 @@
+meta:
+  last_updated_gw: 0
+  learning_rate: 0.02          # Max ±2% relative weight shift per gameweek
+  min_weight_bound: 0.05
+  max_weight_bound: 0.60
+
+# Feature weights used by QuantScout to compute baseline_xp_mean
+xp_weights:
+  w_market_odds: 0.35          # Bookmaker implied goal/assist/CS probabilities
+  w_rolling_xg_xa: 0.30        # Trailing 5-GW non-penalty xG + xA per 90
+  w_fpl_ep: 0.15               # Official FPL ep_next baseline
+  w_fixture_difficulty: 0.12   # Opponent defensive/attacking strength index
+  w_set_pieces: 0.08           # Penalty & primary corner/free-kick bonus
+
+# Penalty & variance parameters
+risk_parameters:
+  fatigue_minutes_threshold: 240   # Minutes in last 14 days triggering fatigue decay
+  fatigue_decay_factor: 0.90       # Multiplier applied when threshold exceeded
+  ucl_travel_penalty: 0.94         # Midweek European away fixture penalty
+  eo_shield_weight: 0.35           # How strongly Option A (Shield) anchors to Top 10k EO

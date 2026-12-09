@@ -1,0 +1,21 @@
+llm:
+  provider: "ollama"
+  base_url: "http://localhost:11434/v1"
+  api_key: "ollama"
+  model: "qwen2.5:7b-instruct"      # Fits comfortably in 6GB VRAM (RTX 3050) at Q4_K_M
+  temperature: 0.1
+  timeout_seconds: 60
+
+fpl_api:
+  bootstrap_url: "https://fantasy.premierleague.com/api/bootstrap-static/"
+  fixtures_url: "https://fantasy.premierleague.com/api/fixtures/"
+  event_live_url: "https://fantasy.premierleague.com/api/event/{gw}/live/"
+  element_summary_url: "https://fantasy.premierleague.com/api/element-summary/{player_id}/"
+
+news_feeds:
+  - name: "Premier League Official Injuries"
+    url: "https://www.premierleague.com/news.rss"
+  - name: "BBC Football Premier League"
+    url: "https://feeds.bbci.co.uk/sport/football/premier-league/rss.xml"
+  - name: "Guardian Premier League"
+    url: "https://www.theguardian.com/football/premierleague/rss"
