@@ -1,3 +1,10 @@
+[![CI](https://img.shields.io/github/actions/workflow/status/nachiket273/pitchside-agent-fpl/ci.yml?branch=main&label=CI&logo=github)](https://github.com/nachiket273/pitchside-agent-fpl/actions/workflows/ci.yml)
+[![Python Version](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fnachiket273%2Fpitchside-agent-fpl%2Fmain%2Fpyproject.toml&logo=python&logoColor=white)](https://github.com/nachiket273/pitchside-agent-fpl/blob/main/pyproject.toml)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![Pydantic v2](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/pydantic/pydantic/main/docs/badge/v2.json)](https://docs.pydantic.dev/)
+[![Last Commit](https://img.shields.io/github/last-commit/nachiket273/pitchside-agent-fpl?logo=git&logoColor=white)](https://github.com/nachiket273/pitchside-agent-fpl/commits/main)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
 # ⚽ pitchside-agent-fpl
 
 A local-first, multi-agent Fantasy Premier League (FPL) decision engine that fuses **quantitative market signals**, **qualitative locker-room intelligence**, and **deterministic Mixed-Integer Linear Programming (MILP)** to generate three distinct weekly draft strategies—complete with a self-tuning post-gameweek retrospective loop.
