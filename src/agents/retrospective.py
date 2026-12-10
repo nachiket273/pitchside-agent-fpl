@@ -123,8 +123,8 @@ class RetrospectiveEvaluator:
                 "xp_weights"
             ]
             total_w = sum(xp_weights.values())
-            for k in xp_weights:
-                xp_weights[k] = round(xp_weights[k] / total_w, 6)
+            for k, val in xp_weights.items():
+                xp_weights[k] = round(val / total_w, 6)
             # Absorb any 1e-6 rounding residual on the largest weight
             residual = round(1.0 - sum(xp_weights.values()), 6)
             largest_key = max(xp_weights, key=lambda k: xp_weights[k])
