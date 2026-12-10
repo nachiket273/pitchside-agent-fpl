@@ -3,7 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, OpenAIError
+from pydantic import ValidationError
 
 from schemas.player_state import PlayerState, QualitativeModifier
 
@@ -62,7 +63,7 @@ class QualitativeSentinel:
             parsed = completion.choices[0].message.parsed
             if parsed is not None:
                 return parsed
-        except Exception as exc:
+        except (OpenAIError, OSError, ValidationError, ValueError) as exc:
             # Graceful degradation: never crash the Friday pipeline if local LLM fails
             return QualitativeModifier(
                 minutes_risk_multiplier=1.0,

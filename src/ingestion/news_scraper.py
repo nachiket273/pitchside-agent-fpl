@@ -72,7 +72,7 @@ class NewsScraper:
                                 "summary": str(entry.get("summary", ""))[:500].strip(),
                             }
                         )
-                except Exception as e:
+                except (httpx.HTTPError, OSError, ValueError) as e:
                     # Non-fatal: continue with remaining feeds if one RSS endpoint is down
                     # Log the error for visibility
                     print(
