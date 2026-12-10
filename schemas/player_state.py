@@ -222,7 +222,7 @@ class PlayerRetrospective(BaseModel):
 
 class RetrospectiveReport(BaseModel):
     gameweek: int
-    timestamp: datetime = Field(default_factory=datetime.now(UTC))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
     squad_results: dict[
         str, dict[str, float]
     ]  # e.g. {"shield_floor": {"predicted": 64.2, "actual": 58.0}}
