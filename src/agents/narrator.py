@@ -212,6 +212,7 @@ class ChiefAnalystNarrator:
         drafts: dict[ProfileKey, DraftSquad],
         players: list[PlayerState],
         output_dir: Path = Path("data/processed"),
+        report_filename: str | None = None,
     ) -> str:
         """Narrates all three draft options and compiles a comparative Markdown scouting briefing."""
         player_map = {p.player_id: p for p in players}
@@ -281,7 +282,6 @@ class ChiefAnalystNarrator:
 
         full_report = "\n".join(header_lines) + "\n\n---\n\n".join(sections) + "\n"
         output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / f"gw_{gw:02d}_scouting_report.md").write_text(
-            full_report, encoding="utf-8"
-        )
+        filename = report_filename or f"gw_{gw:02d}_scouting_report.md"
+        (output_dir / filename).write_text(full_report, encoding="utf-8")
         return full_report

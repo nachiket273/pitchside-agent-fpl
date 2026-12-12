@@ -28,7 +28,7 @@ async def run_my_team_pipeline(
     offline: bool = False,
     force_chip: ChipName | None = None,
     raw_dir: Path = Path("data/raw"),
-    processed_dir: Path = Path("data/processed"),
+    processed_dir: Path = Path("data/processed/my_team"),
 ) -> Path:
     """Evaluates transfers, -4/-8 hits, and chips for your personal FPL squad."""
     t_start = time.perf_counter()
