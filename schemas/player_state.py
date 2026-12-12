@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class Position(str, Enum):
@@ -62,6 +62,9 @@ class QuantSignals(BaseModel):
     midweek_european_travel: bool = False
     fixture_difficulty_next_1: int = Field(ge=1, le=5, default=3)
     fixture_difficulty_next_5: float = Field(ge=1.0, le=5.0, default=3.0)
+
+    team_league_pos: int = Field(default=10, ge=1, le=20)
+    team_recent_form: float = Field(default=1.2, ge=0.0, le=2.0)
 
     # Computed Baseline Output (Quant Scout)
     baseline_xp_mean: float = Field(
@@ -176,13 +179,22 @@ class DraftSquad(BaseModel):
     profile_name: Literal["shield_floor", "spear_ceiling", "horizon_value"]
     display_title: str
     gameweek: int
-    total_cost: float = Field(le=100.0)
+    total_cost: float = Field(gt=0.0, le=120.0, description="Total squad cost in £m")
     starting_xi_ids: list[int] = Field(min_length=11, max_length=11)
     bench_ids: list[int] = Field(min_length=4, max_length=4)
     captain_id: int
     vice_captain_id: int
     projected_starting_xp: float
     narrative_report: str = ""
+    max_budget: float = Field(default=100.0, gt=0.0, le=120.0)
+
+    @model_validator(mode="after")
+    def _check_budget_cap(self) -> DraftSquad:
+        if self.total_cost > self.max_budget + 1e-6:
+            raise ValueError(
+                f"DraftSquad total_cost £{self.total_cost:.1f}m exceeds max_budget £{self.max_budget:.1f}m"
+            )
+        return self
 
     @field_validator("captain_id", "vice_captain_id")
     @classmethod
@@ -229,3 +241,72 @@ class RetrospectiveReport(BaseModel):
     notable_misses: list[PlayerRetrospective]
     applied_weight_deltas: dict[str, float]
     sandbox_hypotheses: list[str]
+
+
+ChipName = Literal["none", "wildcard", "free_hit", "triple_captain", "bench_boost"]
+
+
+class OwnedPlayer(BaseModel):
+    player_id: int
+    selling_price: float = Field(
+        gt=0.0, description="Your actual FPL selling price in £m"
+    )
+
+
+class MyTeamConfig(BaseModel):
+    manager_id: int = 0
+    gameweek: int
+    squad: list[OwnedPlayer] = Field(min_length=15, max_length=15)
+    bank: float = Field(ge=0.0)
+    free_transfers: int = Field(ge=1, le=5, default=1)
+    max_hits_allowed: int = Field(ge=0, le=3, default=2)
+    chips_available: dict[str, bool] = Field(
+        default_factory=lambda: {
+            "wildcard": False,
+            "free_hit": False,
+            "triple_captain": False,
+            "bench_boost": False,
+        }
+    )
+    chip_thresholds: dict[str, float] = Field(
+        default_factory=lambda: {
+            "triple_captain_min_gain": 9.0,
+            "bench_boost_min_gain": 12.0,
+            "free_hit_min_gain": 14.0,
+            "wildcard_min_5gw_gain": 22.0,
+        }
+    )
+
+
+class TransferMove(BaseModel):
+    out_player_id: int
+    out_web_name: str
+    out_selling_price: float
+    in_player_id: int
+    in_web_name: str
+    in_cost: float
+    xp_gain_next_1: float
+    xp_gain_next_5: float
+
+
+class TransferActionPlan(BaseModel):
+    plan_label: str
+    transfers_used: int
+    hits_taken: int
+    point_hit_cost: int
+    moves: list[TransferMove]
+    resulting_squad: DraftSquad
+    remaining_bank: float
+    net_xp_next_1: float
+    net_xp_next_5: float
+
+
+class ManagerActionBriefing(BaseModel):
+    gameweek: int
+    recommended_chip: ChipName
+    chip_rationale: str
+    selected_plan_label: str
+    hold_plan: TransferActionPlan
+    free_transfer_plan: TransferActionPlan
+    hit_transfer_plan: TransferActionPlan | None = None
+    chip_three_drafts: dict[str, DraftSquad] | None = None

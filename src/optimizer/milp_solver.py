@@ -18,7 +18,7 @@ class MILPSquadOptimizer:
     def __init__(
         self, profiles_path: Path = Path("config/solver_profiles.yaml")
     ) -> None:
-        cfg = yaml.safe_load(profiles_path.read_text())
+        cfg = yaml.safe_load(profiles_path.read_text(encoding="utf-8"))
         self.constraints: dict[str, Any] = cfg["squad_constraints"]
         self.profiles: dict[str, Any] = cfg["profiles"]
 
@@ -54,11 +54,14 @@ class MILPSquadOptimizer:
             raise ValueError(f"Unknown draft profile: {profile_name}")
 
         profile_cfg = self.profiles[profile_name]
+        base_budget = float(self.constraints["budget"])
         total_budget = (
-            budget_override
-            if budget_override is not None
-            else float(self.constraints["budget"])
+            float(budget_override) if budget_override is not None else base_budget
         )
+        if budget_override is None and total_budget > 100.0:
+            raise ValueError(
+                f"Fresh squad drafts without an existing team cannot exceed £100.0m (got £{total_budget:.1f}m)."
+            )
         bank_reserve = float(profile_cfg.get("min_bank_reserve", 0.0))
         spendable_budget = round(total_budget - bank_reserve, 2)
 
@@ -66,11 +69,25 @@ class MILPSquadOptimizer:
         max_per_club = int(self.constraints["max_per_club"])
         pos_quotas: dict[str, int] = self.constraints["positions"]
 
-        pool = [
+        eligible = [
             p
             for p in players
             if p.adjusted_xp_mean > 0.0 or p.adjusted_xp_horizon > 0.0
         ]
+        # Prune pool to top 45 scorers + 15 cheapest active players per position
+        kept_ids: set[int] = set()
+        for pos_enum in Position:
+            pos_group = [p for p in eligible if p.position == pos_enum]
+            top_by_score = sorted(
+                pos_group,
+                key=lambda p: self._player_objective_score(p, profile_cfg),
+                reverse=True,
+            )[:45]
+            cheapest = sorted(pos_group, key=lambda p: p.now_cost)[:15]
+            kept_ids.update(p.player_id for p in top_by_score)
+            kept_ids.update(p.player_id for p in cheapest)
+
+        pool = [p for p in eligible if p.player_id in kept_ids]
         n = len(pool)
         if n < 15:
             raise ValueError(
@@ -86,7 +103,6 @@ class MILPSquadOptimizer:
         # [0 : n]     -> x_i (in 15-man squad)
         # [n : 2*n]   -> s_i (in Starting XI)
         # [2*n : 3*n] -> c_i (Captain, doubles starting score)
-        # scipy.optimize.milp minimizes c^T z, so negate utility scores to maximize
         c_obj = np.concatenate(
             [
                 -bench_weight * scores,
@@ -198,8 +214,9 @@ class MILPSquadOptimizer:
             integrality=integrality,
             bounds=bounds,
             constraints=constraints,
+            options={"time_limit": 8.0, "mip_rel_gap": 0.005},
         )
-        if not result.success or result.x is None:
+        if result.x is None:
             raise RuntimeError(
                 f"MILP solver failed to find optimal squad for {profile_name}: {result.message}"
             )
@@ -236,6 +253,7 @@ class MILPSquadOptimizer:
             display_title=profile_cfg["display_title"],
             gameweek=gameweek,
             total_cost=total_cost,
+            max_budget=max(100.0, total_budget),
             starting_xi_ids=[p.player_id for p in starting_xi],
             bench_ids=[p.player_id for p in bench],
             captain_id=captain.player_id,

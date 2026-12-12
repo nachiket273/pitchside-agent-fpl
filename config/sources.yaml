@@ -11,10 +11,13 @@ fpl_api:
   fixtures_url: "https://fantasy.premierleague.com/api/fixtures/"
   event_live_url: "https://fantasy.premierleague.com/api/event/{gw}/live/"
   element_summary_url: "https://fantasy.premierleague.com/api/element-summary/{player_id}/"
+  entry_url: "https://fantasy.premierleague.com/api/entry/{manager_id}/"
+  entry_picks_url: "https://fantasy.premierleague.com/api/entry/{manager_id}/event/{gw}/picks/"
+  entry_history_url: "https://fantasy.premierleague.com/api/entry/{manager_id}/history/"
 
 news_feeds:
-  - name: "Premier League Official Injuries"
-    url: "https://www.premierleague.com/news.rss"
+  - name: "Sky Sports Football"
+    url: "https://www.skysports.com/rss/12040"
   - name: "BBC Football Premier League"
     url: "https://feeds.bbci.co.uk/sport/football/premier-league/rss.xml"
   - name: "Guardian Premier League"

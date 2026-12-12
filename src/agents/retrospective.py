@@ -165,9 +165,14 @@ class RetrospectiveEvaluator:
                 pts = live_map.get(pid, {}).get("total_points", 0)
                 actual_xi_pts += pts * (2 if pid == squad.captain_id else 1)
 
+            bench_pts = sum(
+                live_map.get(pid, {}).get("total_points", 0) for pid in squad.bench_ids
+            )
+
             squad_results[profile_key] = {
                 "predicted": round(squad.projected_starting_xp, 2),
                 "actual": float(actual_xi_pts),
+                "bench_points": float(bench_pts),
                 "delta": round(float(actual_xi_pts) - squad.projected_starting_xp, 2),
             }
 

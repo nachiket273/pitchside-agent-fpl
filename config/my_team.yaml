@@ -1,0 +1,61 @@
+manager_id: 10303815
+gameweek: 15
+squad:
+- player_id: 572
+  web_name: Tzolakis
+  selling_price: 4.7
+- player_id: 8
+  web_name: Calafiori
+  selling_price: 10.2
+- player_id: 115
+  web_name: De Cuyper
+  selling_price: 5.7
+- player_id: 87
+  web_name: Ajer
+  selling_price: 4.6
+- player_id: 124
+  web_name: "Gro\xDF"
+  selling_price: 6.4
+- player_id: 366
+  web_name: Wirtz
+  selling_price: 8.0
+- player_id: 40
+  web_name: Rogers
+  selling_price: 8.0
+- player_id: 399
+  web_name: Cherki
+  selling_price: 7.5
+- player_id: 166
+  web_name: N.Jackson
+  selling_price: 7.1
+- player_id: 79
+  web_name: Evanilson
+  selling_price: 6.8
+- player_id: 411
+  web_name: Haaland
+  selling_price: 15.8
+- player_id: 82
+  web_name: Kelleher
+  selling_price: 5.0
+- player_id: 15
+  web_name: "\xD8degaard"
+  selling_price: 6.0
+- player_id: 279
+  web_name: Ajayi
+  selling_price: 4.2
+- player_id: 449
+  web_name: Hall
+  selling_price: 5.2
+bank: 2.0
+free_transfers: 4
+max_hits_allowed: 2
+chips_available:
+  wildcard: true
+  free_hit: true
+  triple_captain: true
+  bench_boost: true
+chip_thresholds:
+  triple_captain_min_gain: 8.5
+  bench_boost_min_gain: 18.5
+  free_hit_min_gain: 25.0
+  wildcard_min_5gw_gain: 30.0

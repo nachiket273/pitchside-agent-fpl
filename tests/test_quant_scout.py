@@ -1,4 +1,8 @@
+from pathlib import Path
+
+import httpx
 import pytest
+import yaml
 
 from schemas.player_state import InjuryStatus, PlayerState, Position, QuantSignals
 from src.agents.quant_scout import QuantScout
@@ -139,3 +143,60 @@ def test_ingestion_rejects_mismatched_snapshot_gw():
     }
     with pytest.raises(ValueError, match="Snapshot was captured for GW17"):
         client.build_player_states(mock_bootstrap, [], target_gw=16)
+
+
+@pytest.mark.asyncio
+async def test_sync_manager_team_writes_yaml_and_preserves_selling_price(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    out_yaml = tmp_path / "my_team.yaml"
+    # Pre-seed an existing selling price for player_id=10 that differs from market price (10.2)
+    out_yaml.write_text(
+        yaml.safe_dump(
+            {
+                "free_transfers": 2,
+                "squad": [{"player_id": 10, "selling_price": 9.9}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "bootstrap-static" in url:
+            elements = [
+                {"id": i, "web_name": f"P{i}", "now_cost": 50 + i} for i in range(1, 16)
+            ]
+            elements[9]["now_cost"] = 102  # Player 10 market price = £10.2m
+            return httpx.Response(200, json={"elements": elements})
+        if "/picks/" in url:
+            picks = [{"element": i, "position": i} for i in range(1, 16)]
+            return httpx.Response(
+                200, json={"picks": picks, "entry_history": {"bank": 15}}
+            )
+        if "/history/" in url:
+            return httpx.Response(
+                200, json={"chips": [{"name": "wildcard", "event": 8}]}
+            )
+        return httpx.Response(200, json={"id": 123456})
+
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.AsyncClient
+
+    def mock_async_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_async_client)
+
+    client = FPLIngestionClient(raw_dir=tmp_path)
+    result = await client.sync_manager_team(
+        manager_id=123456, target_gw=16, output_path=out_yaml
+    )
+
+    assert result["bank"] == 1.5
+    assert result["free_transfers"] == 2
+    assert result["chips_available"]["wildcard"] is False
+    assert result["chips_available"]["free_hit"] is True
+    p10 = next(item for item in result["squad"] if item["player_id"] == 10)
+    assert p10["selling_price"] == 9.9  # Preserved custom selling price

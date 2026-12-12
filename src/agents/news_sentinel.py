@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import yaml
@@ -27,13 +28,13 @@ class QualitativeSentinel:
         sources_path: Path = Path("config/sources.yaml"),
         client: AsyncOpenAI | None = None,
     ) -> None:
-        llm_cfg = yaml.safe_load(sources_path.read_text())["llm"]
+        llm_cfg = yaml.safe_load(sources_path.read_text(encoding="utf-8"))["llm"]
         self.model: str = llm_cfg["model"]
         self.temperature: float = float(llm_cfg.get("temperature", 0.1))
         self.client = client or AsyncOpenAI(
             base_url=llm_cfg["base_url"],
             api_key=llm_cfg.get("api_key", "ollama"),
-            timeout=float(llm_cfg.get("timeout_seconds", 60)),
+            timeout=float(llm_cfg.get("timeout_seconds", 20)),
         )
 
     async def evaluate_player(
@@ -47,24 +48,34 @@ class QualitativeSentinel:
             f"Player: {player.full_name} ({player.team_short}, {player.position.value})\n"
             f"Official FPL Status: {player.status.value} (Chance of playing: {player.chance_of_playing}%)\n"
             f"Recent 14d Minutes: {player.quant.mins_last_14_days}\n"
-            f"News Snippets:\n" + "\n".join(f"- {s}" for s in news_snippets)
+            f"News Snippets:\n" + "\n".join(f"- {s}" for s in news_snippets[:4])
         )
 
         try:
-            completion = await self.client.beta.chat.completions.parse(
-                model=self.model,
-                temperature=self.temperature,
-                messages=[
-                    {"role": "system", "content": SENTINEL_SYSTEM_PROMPT},
-                    {"role": "user", "content": user_prompt},
-                ],
-                response_format=QualitativeModifier,
+            completion = await asyncio.wait_for(
+                self.client.beta.chat.completions.parse(
+                    model=self.model,
+                    temperature=self.temperature,
+                    max_tokens=180,
+                    messages=[
+                        {"role": "system", "content": SENTINEL_SYSTEM_PROMPT},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    response_format=QualitativeModifier,
+                    extra_body={
+                        "keep_alive": "10m",
+                        "options": {
+                            "num_ctx": 1024,
+                            "num_predict": 180,
+                        },
+                    },
+                ),
+                timeout=12.0,
             )
             parsed = completion.choices[0].message.parsed
             if parsed is not None:
                 return parsed
-        except (OpenAIError, OSError, ValidationError, ValueError) as exc:
-            # Graceful degradation: never crash the Friday pipeline if local LLM fails
+        except (OpenAIError, OSError, ValidationError, ValueError, TimeoutError) as exc:
             return QualitativeModifier(
                 minutes_risk_multiplier=1.0,
                 morale_tactical_multiplier=1.0,
@@ -81,17 +92,20 @@ class QualitativeSentinel:
         self,
         players: list[PlayerState],
         news_context: dict[int, list[str]],
-        max_candidates: int = 60,
+        max_candidates: int = 15,
     ) -> list[PlayerState]:
-        """Evaluates players with active news or top baseline xP; leaves others at neutral 1.0."""
+        """Evaluates top/flagged players with active news; leaves others at neutral 1.0."""
         ranked = sorted(players, key=lambda p: p.quant.baseline_xp_mean, reverse=True)
-        top_ids = {p.player_id for p in ranked[:max_candidates]}
+        priority_players = [
+            p
+            for p in ranked
+            if news_context.get(p.player_id)
+            and (p.chance_of_playing < 100 or p.quant.baseline_xp_mean >= 4.0)
+        ][:max_candidates]
 
-        for player in players:
-            snippets = news_context.get(player.player_id, [])
-            if snippets and (
-                player.player_id in top_ids or player.chance_of_playing < 100
-            ):
-                player.qual = await self.evaluate_player(player, snippets)
+        for player in priority_players:
+            player.qual = await self.evaluate_player(
+                player, news_context[player.player_id]
+            )
 
         return players

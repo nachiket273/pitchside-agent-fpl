@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,268 +11,399 @@ from schemas.player_state import (
     InjuryStatus,
     PlayerState,
     Position,
+    QualitativeModifier,
     QuantSignals,
 )
 
-ELEMENT_TYPE_TO_POS: dict[int, Position] = {
+FPL_BASE_URL = "https://fantasy.premierleague.com/api"
+
+_ELEMENT_TYPE_TO_POS: dict[int, Position] = {
     1: Position.GKP,
     2: Position.DEF,
     3: Position.MID,
     4: Position.FWD,
 }
 
+_STATUS_MAP: dict[str, InjuryStatus] = {
+    "a": InjuryStatus.AVAILABLE,
+    "d": InjuryStatus.DOUBTFUL,
+    "i": InjuryStatus.INJURED,
+    "s": InjuryStatus.SUSPENDED,
+    "u": InjuryStatus.UNAVAILABLE,
+}
+
 
 class FPLIngestionClient:
-    """Fetches and archives official FPL API data and extracts contextual signals."""
+    """Fetches, caches, and normalizes official Fantasy Premier League API payloads."""
 
     def __init__(
         self,
-        sources_path: Path = Path("config/sources.yaml"),
         raw_dir: Path = Path("data/raw"),
+        timeout_seconds: float = 20.0,
     ) -> None:
-        self.sources = yaml.safe_load(sources_path.read_text())["fpl_api"]
         self.raw_dir = raw_dir
         self.raw_dir.mkdir(parents=True, exist_ok=True)
-
-    async def fetch_and_archive(
-        self, gameweek: int, strict_gw_check: bool = True
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Downloads live bootstrap-static & fixtures snapshots, tagged with UTC capture metadata."""
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            boot_resp = await client.get(self.sources["bootstrap_url"])
-            boot_resp.raise_for_status()
-            bootstrap = boot_resp.json()
-
-            fix_resp = await client.get(self.sources["fixtures_url"])
-            fix_resp.raise_for_status()
-            fixtures = fix_resp.json()
-
-        next_events = [e["id"] for e in bootstrap.get("events", []) if e.get("is_next")]
-        api_next_gw = next_events[0] if next_events else None
-
-        if strict_gw_check and api_next_gw is not None and api_next_gw != gameweek:
-            raise ValueError(
-                f"Requested GW{gameweek}, but FPL API reports next deadline is GW{api_next_gw}. "
-                f"Pass strict_gw_check=False to override."
-            )
-
-        bootstrap["_snapshot_meta"] = {
-            "target_gw": gameweek,
-            "api_next_gw": api_next_gw,
-            "captured_at_utc": datetime.now(UTC).isoformat(),
+        self.timeout_seconds = timeout_seconds
+        self._headers = {
+            "User-Agent": "Mozilla/5.0 (compatible; PitchsideAgentFPL/1.0)",
+            "Accept": "application/json",
         }
-
-        (self.raw_dir / f"gw_{gameweek:02d}_bootstrap.json").write_text(
-            json.dumps(bootstrap, indent=2)
-        )
-        (self.raw_dir / f"gw_{gameweek:02d}_fixtures.json").write_text(
-            json.dumps(fixtures, indent=2)
-        )
-        return bootstrap, fixtures
-
-    async def fetch_event_live(self, gameweek: int) -> dict[str, Any]:
-        """Fetches exact per-gameweek stats (/api/event/{gw}/live/) for a completed GW."""
-        url = self.sources["event_live_url"].format(gw=gameweek)
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            live_data = resp.json()
-
-        (self.raw_dir / f"gw_{gameweek:02d}_live.json").write_text(
-            json.dumps(live_data, indent=2)
-        )
-        return live_data
 
     def load_from_archive(
         self, gameweek: int
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Loads previously archived raw JSON snapshots for offline development or backtesting."""
-        bootstrap = json.loads(
-            (self.raw_dir / f"gw_{gameweek:02d}_bootstrap.json").read_text()
-        )
-        fixtures = json.loads(
-            (self.raw_dir / f"gw_{gameweek:02d}_fixtures.json").read_text()
-        )
+        """Synchronously loads archived bootstrap-static and fixtures JSON for a gameweek."""
+        boot_path = self.raw_dir / f"gw_{gameweek}_bootstrap.json"
+        fix_path = self.raw_dir / f"gw_{gameweek}_fixtures.json"
+        if not boot_path.exists():
+            raise FileNotFoundError(f"Missing archived bootstrap file: {boot_path}")
+        if not fix_path.exists():
+            raise FileNotFoundError(f"Missing archived fixtures file: {fix_path}")
+        bootstrap = json.loads(boot_path.read_text(encoding="utf-8"))
+        fixtures = json.loads(fix_path.read_text(encoding="utf-8"))
         return bootstrap, fixtures
 
+    async def fetch_and_archive(
+        self, gameweek: int
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Fetches live bootstrap-static and fixtures from FPL and writes them to data/raw."""
+        bootstrap = await self.fetch_bootstrap(gameweek=gameweek, offline=False)
+        fixtures = await self.fetch_fixtures(gameweek=gameweek, offline=False)
+        return bootstrap, fixtures
+
+    async def _get_json(self, path: str) -> Any:
+        url = f"{FPL_BASE_URL}/{path.lstrip('/')}"
+        async with httpx.AsyncClient(
+            headers=self._headers,
+            timeout=self.timeout_seconds,
+            follow_redirects=True,
+        ) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            return resp.json()
+
+    async def fetch_bootstrap(
+        self, gameweek: int, offline: bool = False
+    ) -> dict[str, Any]:
+        """Loads bootstrap-static from disk when offline or fetches & archives it."""
+        cache_path = self.raw_dir / f"gw_{gameweek}_bootstrap.json"
+        if offline:
+            if not cache_path.exists():
+                raise FileNotFoundError(
+                    f"Offline mode enabled but missing cached bootstrap file: {cache_path}"
+                )
+            return json.loads(cache_path.read_text(encoding="utf-8"))
+
+        data = await self._get_json("bootstrap-static/")
+        cache_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return data
+
+    async def fetch_fixtures(
+        self, gameweek: int, offline: bool = False
+    ) -> list[dict[str, Any]]:
+        """Loads fixtures from disk when offline or fetches & archives them."""
+        cache_path = self.raw_dir / f"gw_{gameweek}_fixtures.json"
+        if offline:
+            if not cache_path.exists():
+                raise FileNotFoundError(
+                    f"Offline mode enabled but missing cached fixtures file: {cache_path}"
+                )
+            return json.loads(cache_path.read_text(encoding="utf-8"))
+
+        data = await self._get_json("fixtures/")
+        cache_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return data
+
     def load_event_live_from_archive(self, gameweek: int) -> dict[str, Any]:
-        """Loads archived per-gameweek live stats for Tuesday retrospective analysis."""
-        return json.loads((self.raw_dir / f"gw_{gameweek:02d}_live.json").read_text())
+        """Synchronously loads archived gw_<gw>_live.json for post-GW retrospective scoring."""
+        live_path = self.raw_dir / f"gw_{gameweek}_live.json"
+        if not live_path.exists():
+            raise FileNotFoundError(f"Missing archived live event file: {live_path}")
+        return json.loads(live_path.read_text(encoding="utf-8"))
 
-    @staticmethod
-    def _build_team_fixture_context(
-        teams: list[dict[str, Any]],
-        fixtures: list[dict[str, Any]],
-        target_gw: int,
-    ) -> dict[int, dict[str, Any]]:
-        """Computes next-1 and next-5 fixture difficulty and congestion per team."""
-        team_map: dict[int, dict[str, Any]] = {}
-        for t in teams:
-            team_map[t["id"]] = {
-                "short_name": t["short_name"],
-                "strength_att_home": t.get("strength_attack_home", 1100),
-                "strength_att_away": t.get("strength_attack_away", 1100),
-                "strength_def_home": t.get("strength_defence_home", 1100),
-                "strength_def_away": t.get("strength_defence_away", 1100),
-                "next_1_fdr": 3,
-                "next_5_fdr": 3.0,
-                "next_1_is_home": True,
-                "next_1_opp_def": 1150,
-                "next_1_opp_att": 1150,
-                "is_dgw": False,
-                "is_bgw": False,
-            }
-
-        raw_team_lookup = {t["id"]: t for t in teams}
-
-        for team_id, ctx in team_map.items():
-            upcoming = [
-                f
-                for f in fixtures
-                if f.get("event") is not None
-                and target_gw <= f["event"] < target_gw + 5
-                and (f["team_h"] == team_id or f["team_a"] == team_id)
-            ]
-            upcoming.sort(key=lambda x: x["event"])
-
-            gw1_matches = [f for f in upcoming if f["event"] == target_gw]
-            if not gw1_matches:
-                ctx["is_bgw"] = True
-                ctx["next_1_fdr"] = 5
-            else:
-                if len(gw1_matches) > 1:
-                    ctx["is_dgw"] = True
-                first = gw1_matches[0]
-                is_home = first["team_h"] == team_id
-                opp_id = first["team_a"] if is_home else first["team_h"]
-                opp = raw_team_lookup.get(opp_id, {})
-
-                ctx["next_1_is_home"] = is_home
-                ctx["next_1_fdr"] = (
-                    first["team_h_difficulty"]
-                    if is_home
-                    else first["team_a_difficulty"]
-                )
-                ctx["next_1_opp_def"] = (
-                    opp.get("strength_defence_away", 1150)
-                    if is_home
-                    else opp.get("strength_defence_home", 1150)
-                )
-                ctx["next_1_opp_att"] = (
-                    opp.get("strength_attack_away", 1150)
-                    if is_home
-                    else opp.get("strength_attack_home", 1150)
-                )
-
-            if upcoming:
-                fdrs = [
-                    (
-                        f["team_h_difficulty"]
-                        if f["team_h"] == team_id
-                        else f["team_a_difficulty"]
-                    )
-                    for f in upcoming
-                ]
-                ctx["next_5_fdr"] = round(sum(fdrs) / len(fdrs), 2)
-
-        return team_map
+    async def fetch_event_live(self, gameweek: int) -> dict[str, Any]:
+        """Fetches live event points for a completed gameweek and archives it."""
+        data = await self._get_json(f"event/{gameweek}/live/")
+        live_path = self.raw_dir / f"gw_{gameweek}_live.json"
+        live_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return data
 
     def build_player_states(
         self,
         bootstrap: dict[str, Any],
         fixtures: list[dict[str, Any]],
-        target_gw: int,
-        min_minutes_played: int = 90,
-        allow_mismatched_snapshot: bool = False,
+        target_gw: int | None = None,
+        *,
+        gameweek: int | None = None,
     ) -> list[PlayerState]:
-        """Transforms raw FPL JSON payloads into validated PlayerState objects."""
-        meta = bootstrap.get("_snapshot_meta")
-        if (
-            not allow_mismatched_snapshot
-            and meta is not None
-            and meta.get("target_gw") != target_gw
-        ):
-            raise ValueError(
-                f"Snapshot was captured for GW{meta.get('target_gw')}, cannot build GW{target_gw} "
-                f"without future data leakage. Pass allow_mismatched_snapshot=True to override."
+        """Normalizes raw FPL bootstrap + fixtures into typed PlayerState models."""
+        resolved_gw = target_gw if target_gw is not None else gameweek
+        if resolved_gw is None:
+            raise ValueError("Either target_gw or gameweek must be provided.")
+
+        snap_meta = bootstrap.get("_snapshot_meta")
+
+        if isinstance(snap_meta, dict):
+            snap_gw = snap_meta.get("target_gw")
+            if snap_gw is not None and int(snap_gw) != int(resolved_gw):
+                raise ValueError(
+                    f"Snapshot was captured for GW{snap_gw}, cannot build player states for GW{resolved_gw}."
+                )
+
+        teams_raw: list[dict[str, Any]] = bootstrap.get("teams", [])
+        team_short_map: dict[int, str] = {
+            int(t["id"]): str(t.get("short_name", "UNK")) for t in teams_raw
+        }
+
+        # Rank clubs 1..20 by live table standing (points, goal_difference, goals_for)
+        teams_ranked = sorted(
+            teams_raw,
+            key=lambda t: (
+                int(t.get("points", 0)),
+                int(t.get("goal_difference", 0)),
+                int(t.get("goals_for", 0)),
+            ),
+            reverse=True,
+        )
+        team_pos_map: dict[int, int] = {}
+        for idx, t in enumerate(teams_ranked):
+            tid = int(t["id"])
+            explicit_pos = int(t.get("position") or 0)
+            team_pos_map[tid] = explicit_pos if 1 <= explicit_pos <= 20 else (idx + 1)
+
+        team_form_map: dict[int, float] = {}
+        for t in teams_raw:
+            tid = int(t["id"])
+            raw_form = t.get("form")
+            team_form_map[tid] = (
+                max(0.0, float(raw_form)) if raw_form not in (None, "") else 1.2
             )
 
-        team_ctx = self._build_team_fixture_context(
-            bootstrap["teams"], fixtures, target_gw
-        )
-        players: list[PlayerState] = []
+        # Compute next-1 GW and next-5 GW Fixture Difficulty Rating (FDR) per team
+        team_fdr_list: dict[int, list[int]] = {int(t["id"]): [] for t in teams_raw}
+        for fx in sorted(fixtures, key=lambda f: int(f.get("event") or 999)):
+            ev = fx.get("event")
+            if ev is None:
+                continue
+            ev_int = int(ev)
+            if resolved_gw <= ev_int < resolved_gw + 5:
+                h_id = int(fx["team_h"])
+                a_id = int(fx["team_a"])
+                if h_id in team_fdr_list:
+                    team_fdr_list[h_id].append(int(fx.get("team_h_difficulty") or 3))
+                if a_id in team_fdr_list:
+                    team_fdr_list[a_id].append(int(fx.get("team_a_difficulty") or 3))
 
-        for el in bootstrap["elements"]:
-            total_mins = int(el.get("minutes", 0))
-            if total_mins < min_minutes_played and el.get("status") != "a":
+        team_fdr_1: dict[int, float] = {}
+        team_fdr_5: dict[int, float] = {}
+        for tid, diffs in team_fdr_list.items():
+            # 0 fixtures in target gameweek = Blank Gameweek (assign difficulty 5.0)
+            team_fdr_1[tid] = max(1.0, min(5.0, float(diffs[0]) if diffs else 5.0))
+            team_fdr_5[tid] = max(
+                1.0, min(5.0, round(sum(diffs) / len(diffs), 2) if diffs else 3.0)
+            )
+
+        players: list[PlayerState] = []
+        for el in bootstrap.get("elements", []):
+            pos = _ELEMENT_TYPE_TO_POS.get(int(el.get("element_type", 0)))
+            if pos is None:
                 continue
 
+            pid = int(el["id"])
             team_id = int(el["team"])
-            t_info = team_ctx[team_id]
-            pos = ELEMENT_TYPE_TO_POS[int(el["element_type"])]
+            raw_status = str(el.get("status", "a"))
+            status = _STATUS_MAP.get(raw_status, InjuryStatus.AVAILABLE)
 
-            ep_next = max(0.0, float(el.get("ep_next") or 0.0))
-            xg_per_90 = float(el.get("expected_goals_per_90") or 0.0)
-            xa_per_90 = float(el.get("expected_assists_per_90") or 0.0)
-            ict = float(el.get("ict_index") or 0.0)
-            form = float(el.get("form") or 0.0)
-            selected_pct = float(el.get("selected_by_percent") or 0.0)
+            raw_chance = el.get("chance_of_playing_next_round")
+            if raw_chance is not None:
+                chance = max(0, min(100, int(raw_chance)))
+            elif status in {
+                InjuryStatus.INJURED,
+                InjuryStatus.SUSPENDED,
+                InjuryStatus.UNAVAILABLE,
+            }:
+                chance = 0
+            else:
+                chance = 100
 
-            pen_order = el.get("penalties_order")
-            corner_order = el.get("corners_and_indirect_freekicks_order")
-            fk_order = el.get("direct_freekicks_order")
-            is_pen = pen_order == 1
-            is_set_piece = (corner_order == 1) or (fk_order == 1)
-
-            starts = max(1, int(el.get("starts") or 1))
-            avg_mins_per_start = min(90, int(total_mins / starts))
-            recent_14d_mins = avg_mins_per_start * 2 if form > 0 else 0
-
-            eo_proxy = min(
-                2.0, round((selected_pct / 100.0) * (1.15 if form >= 5.0 else 0.95), 3)
+            news_text = str(el.get("news") or "").strip()
+            qual = QualitativeModifier(
+                minutes_risk_multiplier=1.0,
+                morale_tactical_multiplier=1.0,
+                confidence=0.6 if news_text else 0.5,
+                risk_tags=[],
+                evidence_summary=news_text,
             )
 
-            chance = el.get("chance_of_playing_next_round")
-            chance_val = 100 if chance is None else int(chance)
-
-            raw_status = el.get("status", "a")
-            status = (
-                InjuryStatus(raw_status)
-                if raw_status in InjuryStatus._value2member_map_
-                else InjuryStatus.UNAVAILABLE
+            selected_pct = max(
+                0.0, min(100.0, float(el.get("selected_by_percent") or 0.0))
             )
-
             quant = QuantSignals(
-                fpl_ep_next=ep_next,
-                xg_per_90=xg_per_90,
-                xa_per_90=xa_per_90,
-                ict_index=ict,
-                form=form,
-                top_10k_eo=eo_proxy,
+                fpl_ep_next=max(0.0, float(el.get("ep_next") or 0.0)),
+                xg_per_90=max(0.0, float(el.get("expected_goals_per_90") or 0.0)),
+                xa_per_90=max(0.0, float(el.get("expected_assists_per_90") or 0.0)),
+                ict_index=max(0.0, float(el.get("ict_index") or 0.0)),
+                form=max(0.0, float(el.get("form") or 0.0)),
+                implied_goal_prob=0.0,
+                implied_assist_prob=0.0,
+                implied_cs_prob=0.0,
+                top_10k_eo=max(0.0, min(1.0, round(selected_pct / 100.0, 4))),
                 net_transfers_delta=int(el.get("transfers_in_event", 0))
                 - int(el.get("transfers_out_event", 0)),
-                is_penalty_taker=is_pen,
-                is_primary_set_piece=is_set_piece,
-                mins_last_14_days=recent_14d_mins,
-                fixture_difficulty_next_1=t_info["next_1_fdr"],
-                fixture_difficulty_next_5=t_info["next_5_fdr"],
+                is_penalty_taker=(el.get("penalties_order") == 1),
+                is_primary_set_piece=(
+                    el.get("corners_and_indirect_freekicks_order") == 1
+                    or el.get("direct_freekicks_order") == 1
+                ),
+                mins_last_14_days=0,
+                midweek_european_travel=False,
+                fixture_difficulty_next_1=team_fdr_1.get(team_id, 3.0),
+                fixture_difficulty_next_5=team_fdr_5.get(team_id, 3.0),
+                team_league_pos=max(1, min(20, team_pos_map.get(team_id, 10))),
+                team_recent_form=max(0.0, team_form_map.get(team_id, 1.2)),
             )
 
-            player = PlayerState(
-                player_id=int(el["id"]),
-                web_name=el["web_name"],
-                full_name=f"{el['first_name']} {el['second_name']}",
-                team_id=team_id,
-                team_short=t_info["short_name"],
-                position=pos,
-                now_cost=round(int(el["now_cost"]) / 10.0, 1),
-                status=status,
-                chance_of_playing=chance_val,
-                selected_by_percent=selected_pct,
-                quant=quant,
+            full_name = (
+                f"{el.get('first_name', '')} {el.get('second_name', '')}".strip()
             )
-
-            player._team_ctx = t_info  # type: ignore[attr-defined]
-            players.append(player)
+            players.append(
+                PlayerState(
+                    player_id=pid,
+                    web_name=str(el.get("web_name", f"Player_{pid}")),
+                    full_name=full_name or str(el.get("web_name", f"Player_{pid}")),
+                    team_id=team_id,
+                    team_short=team_short_map.get(team_id, "UNK"),
+                    position=pos,
+                    now_cost=max(3.5, round(int(el.get("now_cost", 45)) / 10.0, 1)),
+                    status=status,
+                    chance_of_playing=chance,
+                    selected_by_percent=selected_pct,
+                    quant=quant,
+                    qual=qual,
+                )
+            )
 
         return players
+
+    @staticmethod
+    def _estimate_free_transfers(history_data: dict[str, Any], target_gw: int) -> int:
+        """Simulates rolling Free Transfers (1..5) from completed gameweek history."""
+        chip_by_gw = {
+            int(c["event"]): str(c.get("name", ""))
+            for c in history_data.get("chips", [])
+        }
+        ft = 1
+        for gw_row in sorted(
+            history_data.get("current", []), key=lambda r: int(r.get("event", 0))
+        ):
+            ev = int(gw_row.get("event", 0))
+            if ev >= target_gw:
+                break
+            chip = chip_by_gw.get(ev, "")
+            if chip in {"wildcard", "freehit"}:
+                continue
+            transfers_made = int(gw_row.get("event_transfers", 0))
+            remaining = max(0, ft - transfers_made)
+            ft = min(5, remaining + 1)
+        return ft
+
+    async def sync_manager_team(
+        self,
+        manager_id: int,
+        target_gw: int,
+        output_path: Path = Path("config/my_team.yaml"),
+        free_transfers_override: int | None = None,
+    ) -> dict[str, Any]:
+        """Pulls public FPL squad picks, bank, chips, and FTs into config/my_team.yaml."""
+        existing_cfg: dict[str, Any] = {}
+        if output_path.exists():
+            loaded = yaml.safe_load(output_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing_cfg = loaded
+
+        existing_selling_prices: dict[int, float] = {
+            int(item["player_id"]): float(item["selling_price"])
+            for item in existing_cfg.get("squad", [])
+            if "player_id" in item and "selling_price" in item
+        }
+
+        bootstrap = await self.fetch_bootstrap(gameweek=target_gw, offline=False)
+        name_lookup: dict[int, str] = {
+            int(el["id"]): str(el["web_name"]) for el in bootstrap.get("elements", [])
+        }
+        price_lookup: dict[int, float] = {
+            int(el["id"]): round(int(el.get("now_cost", 45)) / 10.0, 1)
+            for el in bootstrap.get("elements", [])
+        }
+
+        # Fetch picks from the most recently completed gameweek (target_gw - 1)
+        picks_gw = max(1, target_gw - 1)
+        picks_data = await self._get_json(f"entry/{manager_id}/event/{picks_gw}/picks/")
+        history_data = await self._get_json(f"entry/{manager_id}/history/")
+
+        squad_entries: list[dict[str, Any]] = []
+        for pick in picks_data.get("picks", []):
+            pid = int(pick["element"])
+
+            live_cp = price_lookup.get(pid, 4.5)
+            saved_sp = existing_selling_prices.get(pid)
+            sell_price = min(saved_sp, live_cp) if saved_sp is not None else live_cp
+
+            # sell_price = existing_selling_prices.get(pid, price_lookup.get(pid, 4.5))
+            squad_entries.append(
+                {
+                    "player_id": pid,
+                    "web_name": name_lookup.get(pid, f"ID_{pid}"),
+                    "selling_price": sell_price,
+                }
+            )
+
+        raw_bank = int(picks_data.get("entry_history", {}).get("bank", 0))
+        bank_millions = round(raw_bank / 10.0, 1)
+
+        # Determine chip availability in the current half-season (GW1-19 vs GW20-38)
+        half_start = 1 if target_gw <= 19 else 20
+        used_chips = {
+            str(c.get("name", ""))
+            for c in history_data.get("chips", [])
+            if half_start <= int(c.get("event", 0)) < target_gw
+        }
+        chips_available = {
+            "wildcard": "wildcard" not in used_chips,
+            "free_hit": "freehit" not in used_chips,
+            "bench_boost": "bboost" not in used_chips,
+            "triple_captain": "3xc" not in used_chips,
+        }
+
+        if free_transfers_override is not None:
+            resolved_ft = free_transfers_override
+        elif history_data.get("current"):
+            resolved_ft = self._estimate_free_transfers(history_data, target_gw)
+        else:
+            resolved_ft = int(existing_cfg.get("free_transfers", 1))
+
+        synced_payload: dict[str, Any] = {
+            "manager_id": manager_id,
+            "gameweek": target_gw,
+            "bank": bank_millions,
+            "free_transfers": resolved_ft,
+            "max_hits_allowed": int(existing_cfg.get("max_hits_allowed", 1)),
+            "chips_available": chips_available,
+            "chip_thresholds": existing_cfg.get(
+                "chip_thresholds",
+                {
+                    "triple_captain_min_gain": 8.5,
+                    "bench_boost_min_gain": 18.5,
+                    "free_hit_min_gain": 14.0,
+                    "wildcard_min_5gw_gain": 38.0,
+                },
+            ),
+            "squad": squad_entries,
+        }
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(
+            yaml.safe_dump(synced_payload, sort_keys=False),
+            encoding="utf-8",
+        )
+        return synced_payload
